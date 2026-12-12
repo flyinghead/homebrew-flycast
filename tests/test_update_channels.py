@@ -33,16 +33,16 @@ def archive(commit, bundle_id="com.flyinghead.Flycast"):
     return data.getvalue()
 
 
-def build(channel, commit, size):
+def build(channel, commit, size, filename="flycast.app.zip"):
     return updater.Build(channel, commit,
-                         f"osx/heads/{channel}-{commit}/flycast.app.zip",
+                         f"osx/heads/{channel}-{commit}/{filename}",
                          datetime(2026, 9, 9, tzinfo=timezone.utc), size)
 
 
 class ChannelUpdaterTests(unittest.TestCase):
     def test_pagination_selects_newest_upload_not_lexically_largest_commit(self):
         older = f"osx/heads/master-{'f' * 40}/flycast.app.zip"
-        newer = f"osx/heads/master-{'a' * 40}/flycast.app.zip"
+        newer = f"osx/heads/master-{'a' * 40}/flycast-v2.7-121.app.zip"
         dev = f"osx/heads/dev-{'b' * 40}/flycast.app.zip"
         pages = [listing([(older, "2026-09-07T00:00:00Z", 10)], "next+/="),
                  listing([(newer, "2026-09-09T00:00:00Z", 10),
@@ -126,19 +126,26 @@ class ChannelUpdaterTests(unittest.TestCase):
             (root / "Casks/flycast.rb").write_text(stable)
             payloads = {channel: archive(commit * 40)
                         for channel, commit in (("master", "a"), ("dev", "b"))}
-            builds = [build(channel, commit * 40, len(payloads[channel]))
-                      for channel, commit in (("master", "a"), ("dev", "b"))]
+            builds = [build("master", "a" * 40, len(payloads["master"])),
+                      build("dev", "b" * 40, len(payloads["dev"]), "flycast-v2.7-358.app.zip")]
             entries = [(candidate.key, "2026-09-09T00:00:00Z", candidate.size)
                        for candidate in builds]
 
             def fetch(url):
                 if "?" in url:
                     return listing(entries)
-                return payloads["master" if "/master-" in url else "dev"]
+                for candidate in builds:
+                    if url == updater.BUCKET + candidate.key:
+                        return payloads[candidate.channel]
+                self.fail(f"Unexpected download URL: {url}")
 
             updates = updater.prepare_development_updates(root, fetch)
             self.assertEqual(len(updates), 2)
-            for path, content in updates.items():
+            for candidate in builds:
+                path = root / f"Casks/flycast@{candidate.channel}.rb"
+                content = updates[path]
+                resolved = content.replace("#{version.csv.second}", candidate.commit)
+                self.assertIn(f'  url "{updater.BUCKET}{candidate.key}"', resolved.splitlines())
                 path.write_text(content)
             self.assertEqual(updater.prepare_development_updates(root, fetch), {})
             # Same bundle metadata, size, and version, but different executable bytes.
